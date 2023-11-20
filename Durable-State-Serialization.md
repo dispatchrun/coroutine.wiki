@@ -22,7 +22,7 @@ Another problem is that it’s difficult to encode pointers in general. Although
 
 One solution is to use protobuf as a container, but to encode the data in a way that’s closer to its in-memory representation.
 
-## Encoding Memory
+## Encoding memory
 
 To the running process, memory looks like a contiguous array of bytes identified by a 64-bit offset (the address). The bytes can be interpreted as either data or instructions, or as pointers to other parts of memory (which may contain data or instructions).
 
@@ -66,7 +66,7 @@ Note that this encoding scheme makes no distinction between bytes stored on the 
 
 Also note that more succinct representations are possible. For example, you could encode an address as a `uint64` (upper 32 bits encode segment ID, and lower 32 bits encode the offset).
 
-## Encoding Objects
+## Encoding objects
 
 This is probably the most contentious design choice here, but with this approach you don’t *encode* objects. You scan the object graph for two reasons: to find/merge the spans of memory that need to be serialized, and to determine which parts of that memory are pointers (and whether they’re pointers to functions or data). You then serialize those memory regions as segments, and generate the necessary relocations. Serialized objects have the same representation that they have in memory.
 
@@ -79,7 +79,7 @@ The downsides to this approach are that:
 - the serialized state may be larger than an encoding scheme that attempts to pack all values (e.g. one that packs 64 bit integers as varints)
 - to support introspection, it’s necessary to store auxiliary information to help with the interpretation of memory (see below)
 
-## Encoding Types
+## Encoding types
 
 To support introspection, consumers of the serialized state must be able to interpret memory.
 
@@ -101,7 +101,7 @@ It’s necessary to encode not just type information, but also ABI information w
 
 How do users know which memory corresponds to which type and vice versa? Because Go is [weakly typed](https://en.wikipedia.org/wiki/Strong_and_weak_typing#Pointers), memory may have different interpretations. What’s needed are “roots” which let you access those interpretations of the type/data graph (see below).
 
-## Encoding Stacks
+## Encoding stacks
 
 The durable coroutine compiler generates a struct for each function/method (e.g. see this [example](https://github.com/stealthrocket/coroutine/blob/d21c0e06b98e87aca6eb4ebfa7901a9e85597d72/compiler/testdata/coroutine_durable.go#L31)). The struct contains the “instruction pointer” and all of the temporary variables used by the function:
 
@@ -132,7 +132,7 @@ message Frame {
 }
 ```
 
-## Custom Serializers
+## Custom serializers
 
 There are cases where the in-memory representation of an object is not what the user wants to be serialized. For example, when serializing a database connection the user may want to serialize the connection *details* so that the connection can be recreated at deserialization time. Otherwise, unstable values like file descriptors may be serialized. To allow the user to control serialization for certain types, they’re able to register a serializer and deserializer for a particular type `T`. 
 
@@ -157,23 +157,25 @@ In order for this to work, there must be indirection when embedding a `T` in an 
 
 This serialization strategy means that it’s not possible to preserve references/aliases within a `T`, or outside of `T` that point to a region within a `T`. It’s assumed that there isn’t an overlap in use cases where you would want to register a custom serializer, and use cases where you would want to preserve references/aliases. It should be possible to detect and reject such cases at runtime.
 
-## Coroutine State
+## Coroutine state
 
 Putting it all together:
 
 ```protobuf
 message State {
-  string build_id = 1; // github.com/stealthrocket/coroutine/pull/101
+  Build build = 1;
+  Memory memory = 2;
+  repeated Type types = 3;
+  repeated Function functions = 4;
+  repeated google.protobuf.Any objects = 5;
+  Stack stack = 6;
+}
+
+message Build {
+  string id = 1;       // github.com/stealthrocket/coroutine/pull/101
   enum Arch arch = 2;  // e.g. amd64, arm64
   enum OS os = 3;      // e.g. linux, darwin
   string runtime = 4;  // e.g. go1.21.4
-
-  Memory memory = 5;
-  repeated Type types = 6;
-  repeated Function functions = 7;
-  repeated google.protobuf.Any objects = 8;
-
-  Stack stack = 9;
 }
 ```
 
