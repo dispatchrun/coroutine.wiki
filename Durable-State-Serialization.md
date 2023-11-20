@@ -66,7 +66,7 @@ Note that this encoding scheme makes no distinction between bytes stored on the 
 
 Also note that more succinct representations are possible. For example, you could encode an address as a `uint64` (upper 32 bits encode segment ID, and lower 32 bits encode the offset).
 
-### Encoding Objects
+## Encoding Objects
 
 This is probably the most contentious design choice here, but with this approach you don’t *encode* objects. You scan the object graph for two reasons: to find/merge the spans of memory that need to be serialized, and to determine which parts of that memory are pointers (and whether they’re pointers to functions or data). You then serialize those memory regions as segments, and generate the necessary relocations. Serialized objects have the same representation that they have in memory.
 
@@ -79,7 +79,7 @@ The downsides to this approach are that:
 - the serialized state may be larger than an encoding scheme that attempts to pack all values (e.g. one that packs 64 bit integers as varints)
 - to support introspection, it’s necessary to store auxiliary information to help with the interpretation of memory (see below)
 
-### Encoding Types
+## Encoding Types
 
 To support introspection, consumers of the serialized state must be able to interpret memory.
 
@@ -101,7 +101,7 @@ It’s necessary to encode not just type information, but also ABI information w
 
 How do users know which memory corresponds to which type and vice versa? Because Go is [weakly typed](https://en.wikipedia.org/wiki/Strong_and_weak_typing#Pointers), memory may have different interpretations. What’s needed are “roots” which let you access those interpretations of the type/data graph (see below).
 
-### Encoding Stacks
+## Encoding Stacks
 
 The durable coroutine compiler generates a struct for each function/method (e.g. see this [example](https://github.com/stealthrocket/coroutine/blob/d21c0e06b98e87aca6eb4ebfa7901a9e85597d72/compiler/testdata/coroutine_durable.go#L31)). The struct contains the “instruction pointer” and all of the temporary variables used by the function:
 
@@ -132,7 +132,7 @@ message Frame {
 }
 ```
 
-### Custom Serializers
+## Custom Serializers
 
 There are cases where the in-memory representation of an object is not what the user wants to be serialized. For example, when serializing a database connection the user may want to serialize the connection *details* so that the connection can be recreated at deserialization time. Otherwise, unstable values like file descriptors may be serialized. To allow the user to control serialization for certain types, they’re able to register a serializer and deserializer for a particular type `T`. 
 
@@ -157,7 +157,7 @@ In order for this to work, there must be indirection when embedding a `T` in an 
 
 This serialization strategy means that it’s not possible to preserve references/aliases within a `T`, or outside of `T` that point to a region within a `T`. It’s assumed that there isn’t an overlap in use cases where you would want to register a custom serializer, and use cases where you would want to preserve references/aliases. It should be possible to detect and reject such cases at runtime.
 
-### Coroutine State
+## Coroutine State
 
 Putting it all together:
 
@@ -179,21 +179,21 @@ message State {
 
 # Looking Ahead
 
-### **Serializing more than one thread/goroutine**
+## Serializing more than one thread/goroutine
 
 We could instead have `repeated Stack stacks = 7;` to encode the stacks of all threads/goroutines. Because data is stored in shared `Memory`, it may be possible to deserialize memory and stacks in a way which preserves things like shared channels, shared synchronization primitives, etc.
 
-### **Serializing data types from other languages**
+## Serializing data types from other languages
 
 The proposed model translates well to lower level languages. For example, the model supports things that are not supported by or not allowed in Go but are seen in C, C++ and Rust, such as untagged unions and pointers into arbitrary data structures like maps. The function relocation strategy may need some minor modifications to get it to work more broadly, for example the ability to reference a location within a function rather than just the entry point, or the ability to reference executable memory created at runtime (e.g. JITs).
 
 For higher level dynamic languages, it’s not clear whether the same representation `Memory` + `types` would be useful. The language may not support pointers and aliases, but may support references. In a dynamic language, values are often boxed such that the type information is stored alongside the data; storing memory and using relocations may be too heavy handed, and there may be no need to store a type graph separately when the types are present alongside the data. For cases like this, the nice thing about representing state with protobuf is that we can create new fields to hold graphs of objects rather than trying to find some common representation for state across high vs. low-level or static vs. dynamically typed languages.
 
-### **Serializing the difference between the current state and previous state**
+## Serializing the difference between the current state and previous state
 
 The proposed scheme opens up some interesting possibilities in terms of enabling state diffs. Rather than serialize the full state each time a coroutine yields, it may be possible to encode just the changes to the state since the last serialized snapshot. The state may have been taken in a separate process, with a different OS/arch/runtime. This information is available in the serialized state, so it’s possible to determine at runtime whether a diff is possible in terms of OS/arch/runtime (and so syscall, endianness, runtime implementation details, etc) incompatibilities. Types could then be compared to determine if they’re compatible. It may then be possible to encode changes to memory since the previous snapshot; new segments, growing/shrinking segments, merging/splitting segments, new data, new relocations, etc. The stack could be scanned to determine if there’s a common prefix. The diff could include the length of the prefix, and then any new frames since.
 
-### **Serializing the state in such a way that full or at least partial resumption is possible**
+## Serializing the state in such a way that full or at least partial resumption is possible
 
 Since https://github.com/stealthrocket/coroutine/pull/101, we err on the side of caution and include a build hash alongside the serialized state. If any part of the build changes — the user’s code, any dependencies, the runtime, the compiler, the linker, the OS/arch, etc — the hash changes and the state is rejected. In this case, the coroutine is restarted when running inside Ring.
 
