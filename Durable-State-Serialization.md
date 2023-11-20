@@ -12,7 +12,7 @@ A serialization alternative must maintain serialization and deserialization perf
 
 For these serialization problems, you’d usually reach for an off-the-shelf solution, such as protobuf. You get a small but valuable set of data types, a succinct encoding for your data, backward and forward compatibility, and a suite of tools for inspecting, transforming, and cataloging the data.
 
-The problem is that these serialization formats must be designed to encode in-memory data structures. For example, they can’t natively handle references or more generally, pointers and aliasing. The expectation is that you would convert those data structures to a more amenable form to serialization (e.g., one without references, with only primitive and compound types). However, this is not possible when serializing a durable coroutine state because the user isn’t always in control of the data.
+The problem is that these serialization formats were not really designed for encoding in-memory data structures. For example, they can’t natively handle references or more generally, pointers and aliasing. The expectation is that you would convert those data structures to a more amenable form to serialization (e.g., one without references, with only primitive and compound types). However, this is not possible when serializing a durable coroutine state because the user isn’t always in control of the data.
 
 ## Pointers are hard
 
