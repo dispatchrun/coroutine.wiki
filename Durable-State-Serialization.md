@@ -1,36 +1,36 @@
-This document describes an alternative serialization strategy for durable coroutine state.
+This document describes an alternative serialization strategy for a durable coroutine state.
 
-Today (2023/11/14), we’re using a [bespoke serialization format](https://github.com/stealthrocket/coroutine/tree/feaa1b375f4196e556c96f327ae5013eca28118d/types) that’s tightly coupled to Go’s type system and is difficult to introspect. The serialized state is only valid for a particular build of the program (and coroutine library), so it will be near impossible to deserialize and make sense of state over time as we make changes to coroutines and the serialization layer.
+The initial release of the coroutine package used a [bespoke serialization format](https://github.com/stealthrocket/coroutine/tree/feaa1b375f4196e556c96f327ae5013eca28118d/types) that was tightly coupled to Go’s type system and difficult to introspect. The serialized state was only valid for a particular program build (and coroutine library), so it was nearly impossible to deserialize and make sense of the state over time as changes were made to coroutines and the serialization layer.
 
-We need a stable serialization format that supports introspection. We need a serialization format that we can evolve over time, such as being able to serialize multiple stacks (for if/when we support serializing the state of multiple goroutines), serialize data types from other languages (for if/when we support coroutines in other languages), serialize only the difference between the current state and previously serialized and persisted state (as a performance optimization), or serialize the state in such a way that full or at least partial resumption is possible even when the underlying code changes (vs. the naive complete restart strategy we use today).
+We need a stable serialization format that supports introspection. We need a serialization format that we can evolve, such as being able to serialize multiple stacks (for if/when we support serializing the state of multiple goroutines), serialize data types from other languages (for if/when we support coroutines in different languages), serialize only the difference between the current state and previously serialized and persisted state (as a performance optimization), or serialize the state in such a way that complete or at least partial resumption is possible even when the underlying code changes (vs. the naive entire restart strategy we use today).
 
-A serialization alternative must not sacrifice serialization and deserialization performance, nor increase the size of the state too much relative to its in-memory form.
+A serialization alternative must maintain serialization and deserialization performance and increase the size of the state relative to its in-memory form.
 
 # Problems
 
 ## Serialization formats weren’t designed for this
 
-For these sorts of serialialization problems you’d usually reach for an off-the-shelf solution, such as protobuf. You get a small but useful set of data types, a succinct encoding for your data, backwards and forwards compatibility, and a suite of tools for inspecting, transforming and cataloging the data.
+For these serialization problems, you’d usually reach for an off-the-shelf solution, such as protobuf. You get a small but valuable set of data types, a succinct encoding for your data, backward and forward compatibility, and a suite of tools for inspecting, transforming, and cataloging the data.
 
-The problem is that these serialization formats were not really designed for encoding in-memory data structures. For example, they can’t natively handle references, or more generally pointers and aliasing. The expectation is that you would convert those data structures to a form that’s more amenable to serialization (e.g. one without references, with only primitive and compound types), however this is not possible when serializing durable coroutine state because the user isn’t always in control of the data.
+The problem is that these serialization formats must be designed to encode in-memory data structures. For example, they can’t natively handle references or more generally, pointers and aliasing. The expectation is that you would convert those data structures to a more amenable form to serialization (e.g., one without references, with only primitive and compound types). However, this is not possible when serializing a durable coroutine state because the user isn’t always in control of the data.
 
 ## Pointers are hard
 
-Another problem is that it’s difficult to encode pointers in general. Although it would be possible to create an approximate protobuf message for each object type in a Go program, pointers are required if references/aliases are to be preserved. You could create a message for each object on the stack or in the heap, and then have your pointers be a simple reference to those objects (e.g. by object ID), however this approach fails for a few reasons. Firstly, pointers can be to arbitrary locations in memory. They might point to totally different types of objects (Go is statically typed, but [weakly so](https://en.wikipedia.org/wiki/Strong_and_weak_typing#Pointers) since anything can be cast to anything else via unsafe). They might point to a deeply nested object, so you would need to encode both a root object ID as well as a path to the field that’s deeply nested within that object. Secondly, pointers can point *within* an object. For example, two slices can point to different regions of the same array. Pointers would need to encode the fact that they point to an object, but would also need to encode the offset within that object. When aliasing is involved, there’s not necessarily an object that “owns” the underlying memory (i.e. includes a region that’s a superset of all aliased regions). The underlying memory probably needs to be stored out of line in these cases. Thirdly, we’re working with a Von Neumman architecture so pointers could point to data or to instructions (i.e. functions). You would need a union to encode the two “types” of pointers. Finally, Go supports closures which are pointers to functions *and* data.
+Another problem is that it’s difficult to encode pointers in general. Although it would be possible to create an approximate protobuf message for each object type in a Go program, pointers are required if references/aliases are to be preserved. You could create a message for each object on the stack or in the heap and then have your pointers be a simple reference to those objects (e.g., by object ID). However, this approach fails for a few reasons. Firstly, pointers can be to arbitrary locations in memory. They might point to totally different types of objects (Go is statically typed, but [weakly so](https://en.wikipedia.org/wiki/Strong_and_weak_typing#Pointers) since anything can be cast to anything else via unsafe). They might point to a deeply nested object, so you must encode a root object ID and a path to the deeply nested field within that object. Secondly, pointers can point *within* an object. For example, two slices can point to different regions of the same array. Pointers would need to encode the fact that they point to an object but also the offset within that object. When aliasing is involved, there’s not necessarily an object that “owns” the underlying memory (i.e., includes a region that’s a superset of all aliased regions). In these cases, the underlying memory probably needs to be stored out of line. Thirdly, we’re working with a Von Neumann architecture so that pointers can point to data or instructions (i.e., functions). You would need a union to encode the two “types” of pointers. Finally, Go supports closures which are pointers to functions *and* data.
 
 # A Solution?
 
-One solution is to use protobuf as a container, but to encode the data in a way that’s closer to its in-memory representation.
+One solution is to use protobuf as a container but to encode the data in a way closer to its in-memory representation.
 
 ## Encoding memory
 
-To the running process, memory looks like a contiguous array of bytes identified by a 64-bit offset (the address). The bytes can be interpreted as either data or instructions, or as pointers to other parts of memory (which may contain data or instructions).
+Memory looks like a contiguous array of bytes identified by a 64-bit offset (the address) to the running process. The bytes can be interpreted as either data or instructions or pointers to other parts of memory (which may contain data or instructions).
 
-When serializing memory, there are few considerations:
+When serializing memory, there are a few considerations:
 - we don’t need to serialize the entire address space. We only need a small subset of memory. The regions we’re interested in are not necessarily contiguous (we need to encode sparse memory)
 - we cannot serialize memory addresses because these aren’t necessarily stable. The current approach to serializing function pointers is to encode the function name, which is stable across restarts. The name can be converted to a pointer at runtime
 
-The solution is to do what linkers do, which is to encode regions of memory as regions/segments, and then store a list of relocations that must be applied at runtime (e.g. for a dynamic linker). When decoding this information, the segments can be loaded to arbitrary locations in memory and then relocations applied to restore pointers. There are two types of relocations, a simple data relocation where a data pointer is written to memory, and a function relocation where a function name is resolved and its address written to memory.
+The solution is to do what linkers do: encode regions of memory as regions/segments and then store a list of relocations that must be applied at runtime (e.g., for a dynamic linker). When decoding this information, the segments can be loaded to arbitrary locations in memory, and then relocations can be applied to restore pointers. There are two types of relocations: a simple data relocation, where a data pointer is written to memory, and a function relocation, where a function name is resolved and its address written to memory.
 
 ```protobuf
 message Memory {
@@ -64,26 +64,26 @@ message Function {
 
 Note that this encoding scheme makes no distinction between bytes stored on the stack or in the heap; it’s all just bytes in memory.
 
-Also note that more succinct representations are possible. For example, you could encode an address as a `uint64` (upper 32 bits encode segment ID, and lower 32 bits encode the offset).
+Also, note that more succinct representations are possible. For example, you could encode an address as a `uint64` (upper 32 bits encode segment ID, and lower 32 bits encode the offset).
 
 ## Encoding objects
 
-This is probably the most contentious design choice here, but with this approach you don’t *encode* objects. You scan the object graph for two reasons: to find/merge the spans of memory that need to be serialized, and to determine which parts of that memory are pointers (and whether they’re pointers to functions or data). You then serialize those memory regions as segments, and generate the necessary relocations. Serialized objects have the same representation that they have in memory.
+This is probably the most contentious design choice here, but you don’t *encode* objects with this approach. You scan the object graph for two reasons: to find/merge the spans of memory that need to be serialized and to determine which parts of that memory are pointers (and whether they’re pointers to functions or data). You then serialize those memory regions as segments and generate the necessary relocations. Serialized objects have the same representation that they have in memory.
 
 The upsides to this approach are that:
 - serialization and deserialization is very fast
-- all sorts of pointers, references and aliasing are supported
+- all sorts of pointers, references, and aliasing are supported
 
 The downsides to this approach are that:
-- the serialized representation is closely tied to the program that generated it. Less so than snapshotting the memory directly, since we’ve eliminated all addresses and so can reload the memory into another address space. However, ABI concerns like struct padding/alignment, and runtime implementation details like the layout of slices, strings, interfaces, maps, channels, etc. is preserved in the serialized representation
-- the serialized state may be larger than an encoding scheme that attempts to pack all values (e.g. one that packs 64 bit integers as varints)
+- the serialized representation is closely tied to the program that generated it. Less so than snapshotting the memory directly since we’ve eliminated all addresses and can reload the memory into another address space. However, ABI concerns like struct padding/alignment and runtime implementation details like the layout of slices, strings, interfaces, maps, channels, etc., are preserved in the serialized representation
+- the serialized state may be larger than an encoding scheme that attempts to pack all values (e.g., one that packs 64-bit integers as varints)
 - to support introspection, it’s necessary to store auxiliary information to help with the interpretation of memory (see below)
 
 ## Encoding types
 
 To support introspection, consumers of the serialized state must be able to interpret memory.
 
-The proposed approach is to do essentially what we’re doing in https://github.com/stealthrocket/coroutine/blob/main/types/types.go, which is to convert `reflect.Type` information into another form. Instead of a custom `*typeinfo` graph which is serialized alongside data in memory, the types are instead encoded as protobuf messages. For example: 
+The proposed approach is to do essentially what we’re doing in https://github.com/stealthrocket/coroutine/blob/main/types/types.go, which is to convert `reflect.Type` information into another form. Instead of a custom `*typeinfo` graph, which is serialized alongside data in memory, the types are instead encoded as protobuf messages. For example: 
 
 ```protobuf
 repeated Type types = 1;
@@ -97,7 +97,7 @@ message Type {
 }
 ```
 
-It’s necessary to encode not just type information, but also ABI information when literal memory is involved (e.g. are pointers 32 or 64 bits? are integers stored in little or big-endian form?). Although it’s possible to encode this information at the type level, it may be sufficient to encode higher level information such as the CPU architecture that the program was compiled for (or was running on at the time of serialization). The language/runtime may pad/align structs and fields in a particular way for a given arch, or may do it in a type-specific way. We just need to ensure that this information is preserved in some form so that consumers of the serialized state can successfully interpret memory.
+It’s necessary to encode not just type information but also ABI information when literal memory is involved (e.g., are pointers 32 or 64 bits? Are integers stored in little or big-endian form?). Although it’s possible to encode this information at the type level, it may be sufficient to encode higher-level information, such as the CPU architecture that the program was compiled for (or was running on at the time of serialization). The language/runtime may pad/align structs and fields in a particular way for a given arch or may do it in a type-specific manner. We need to preserve this information in some form so that consumers of the serialized state can successfully interpret memory.
 
 How do users know which memory corresponds to which type and vice versa? Because Go is [weakly typed](https://en.wikipedia.org/wiki/Strong_and_weak_typing#Pointers), memory may have different interpretations. What’s needed are “roots” which let you access those interpretations of the type/data graph (see below).
 
